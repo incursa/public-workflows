@@ -1,0 +1,40 @@
+name: Publish NuGet packages with trusted publishing
+description: Request a short-lived NuGet.org credential through GitHub OIDC, publish allowlisted packages, and verify read-back.
+
+inputs:
+  packages-directory:
+    description: Directory containing the exact .nupkg files to publish.
+    required: false
+    default: nupkgs
+  expected-package-ids:
+    description: Newline- or comma-separated exact package IDs expected in the directory.
+    required: true
+  github-token:
+    description: GitHub token used to verify that the caller repository is public.
+    required: true
+  nuget-user:
+    description: NuGet.org profile name of the trusted-publishing policy creator.
+    required: true
+  nuget-source:
+    description: NuGet.org v3 service index.
+    required: false
+    default: https://api.nuget.org/v3/index.json
+
+runs:
+  using: composite
+  steps:
+    - name: Request short-lived NuGet.org API key
+      id: nuget_login
+      uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841
+      with:
+        user: ${{ inputs.nuget-user }}
+    - name: Publish and verify packages
+      shell: bash
+      env:
+        PACKAGES_DIRECTORY: ${{ inputs.packages-directory }}
+        EXPECTED_PACKAGE_IDS: ${{ inputs.expected-package-ids }}
+        GITHUB_TOKEN_INPUT: ${{ inputs.github-token }}
+        NUGET_SOURCE: ${{ inputs.nuget-source }}
+        NUGET_API_KEY: ${{ steps.nuget_login.outputs.NUGET_API_KEY }}
+        PUBLISH_INCURSA: 'false'
+      run: '"${{ github.action_path }}/../publish-nuget-dual/publish.sh"'

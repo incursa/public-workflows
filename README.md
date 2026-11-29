@@ -35,3 +35,37 @@ Callers should pin this action to a full commit SHA.
     incursa-api-key: ${{ secrets.NUGET_INCURSA_PUBLIC_PUBLISH_TOKEN }}
     nuget-api-key: ${{ secrets.NUGET_API_KEY }}
 ```
+
+## NuGet.org trusted publication
+
+The [`publish-nuget-trusted`](.github/actions/publish-nuget-trusted/action.yml)
+composite action is the preferred path for public repositories that publish
+only to NuGet.org. It requests a one-hour credential from NuGet.org by using
+the calling job's GitHub OIDC identity, applies the same public-repository and
+package-allowlist checks, publishes, and verifies NuGet.org read-back. No
+long-lived NuGet.org API key is stored in GitHub.
+
+This is a composite action rather than a reusable workflow so the OIDC token
+continues to identify the caller's repository and workflow file. Configure a
+NuGet.org trusted-publishing policy for that caller and protect its publication
+job with a GitHub environment whose required reviewers hold release authority.
+
+The calling job must grant `id-token: write` and should pin the action to a full
+commit SHA:
+
+```yaml
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+steps:
+  - uses: incursa/public-workflows/.github/actions/publish-nuget-trusted@FULL_COMMIT_SHA
+    with:
+      packages-directory: out
+      expected-package-ids: |
+        Incursa.Example
+        Incursa.Example.AspNetCore
+      github-token: ${{ github.token }}
+      nuget-user: McAravey
+```
