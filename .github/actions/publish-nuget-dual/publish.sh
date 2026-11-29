@@ -12,8 +12,18 @@ for command_name in curl dotnet jq sha256sum unzip; do
   require_command "$command_name"
 done
 
-if [[ -z "${GITHUB_TOKEN_INPUT:-}" || -z "${INCURSA_API_KEY:-}" || -z "${NUGET_API_KEY:-}" ]]; then
-  echo "The GitHub and publication credentials are required." >&2
+publish_incursa=${PUBLISH_INCURSA:-true}
+if [[ "$publish_incursa" != "true" && "$publish_incursa" != "false" ]]; then
+  echo "PUBLISH_INCURSA must be 'true' or 'false'." >&2
+  exit 1
+fi
+
+if [[ -z "${GITHUB_TOKEN_INPUT:-}" || -z "${NUGET_API_KEY:-}" ]]; then
+  echo "The GitHub token and NuGet.org publication credential are required." >&2
+  exit 1
+fi
+if [[ "$publish_incursa" == "true" && -z "${INCURSA_API_KEY:-}" ]]; then
+  echo "The Incursa publication credential is required for dual-feed publication." >&2
   exit 1
 fi
 
@@ -27,7 +37,7 @@ repository_visibility=$(curl --fail --silent --show-error \
   -H "Authorization: Bearer ${GITHUB_TOKEN_INPUT}" \
   "https://api.github.com/repos/${GITHUB_REPOSITORY}" | jq -r '.visibility')
 if [[ "$repository_visibility" != "public" ]]; then
-  echo "Dual public publication is allowed only from a public repository." >&2
+  echo "Public publication is allowed only from a public repository." >&2
   exit 1
 fi
 
@@ -135,12 +145,15 @@ jq -s \
   '{schemaVersion:1,repository:$repository,commit:$commit,generatedAt:$generatedAt,packages:.}' \
   "$manifest_entries" > "$package_directory/publication-manifest.json"
 
-incursa_package_base=$(curl --fail --silent --show-error "$INCURSA_SOURCE" \
-  | jq -r '.resources[] | select(."@type" | startswith("PackageBaseAddress/")) | ."@id"' \
-  | head -n 1)
-if [[ -z "$incursa_package_base" || "$incursa_package_base" == "null" ]]; then
-  echo "Incursa service index has no PackageBaseAddress resource." >&2
-  exit 1
+incursa_package_base=''
+if [[ "$publish_incursa" == "true" ]]; then
+  incursa_package_base=$(curl --fail --silent --show-error "$INCURSA_SOURCE" \
+    | jq -r '.resources[] | select(."@type" | startswith("PackageBaseAddress/")) | ."@id"' \
+    | head -n 1)
+  if [[ -z "$incursa_package_base" || "$incursa_package_base" == "null" ]]; then
+    echo "Incursa service index has no PackageBaseAddress resource." >&2
+    exit 1
+  fi
 fi
 
 download_with_retry() {
@@ -220,17 +233,19 @@ verify_nuget_package() {
   return 0
 }
 
-for package_id in "${expected_ids[@]}"; do
-  package_file=${package_ids[$package_id]}
-  package_version=${package_versions[$package_id]}
-  if verify_incursa_package "$package_file" "$package_id" "$package_version"; then
-    echo "Incursa already contains the verified package $package_id $package_version."
-  else
-    dotnet nuget push "$package_file" --api-key "$INCURSA_API_KEY" --source "$INCURSA_SOURCE" --skip-duplicate
-    verify_incursa_package "$package_file" "$package_id" "$package_version" published
-    echo "Published and verified $package_id $package_version on the Incursa public feed."
-  fi
-done
+if [[ "$publish_incursa" == "true" ]]; then
+  for package_id in "${expected_ids[@]}"; do
+    package_file=${package_ids[$package_id]}
+    package_version=${package_versions[$package_id]}
+    if verify_incursa_package "$package_file" "$package_id" "$package_version"; then
+      echo "Incursa already contains the verified package $package_id $package_version."
+    else
+      dotnet nuget push "$package_file" --api-key "$INCURSA_API_KEY" --source "$INCURSA_SOURCE" --skip-duplicate
+      verify_incursa_package "$package_file" "$package_id" "$package_version" published
+      echo "Published and verified $package_id $package_version on the Incursa public feed."
+    fi
+  done
+fi
 
 declare -A nuget_submitted=()
 for package_id in "${expected_ids[@]}"; do
@@ -254,4 +269,8 @@ for package_id in "${expected_ids[@]}"; do
   fi
 done
 
-echo "Dual-feed publication completed for ${#package_files[@]} package(s)."
+if [[ "$publish_incursa" == "true" ]]; then
+  echo "Dual-feed publication completed for ${#package_files[@]} package(s)."
+else
+  echo "Trusted NuGet.org publication completed for ${#package_files[@]} package(s)."
+fi

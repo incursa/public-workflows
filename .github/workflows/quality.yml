@@ -22,4 +22,6 @@ jobs:
           shellcheck .github/actions/publish-nuget-dual/publish.sh
 
       - name: Validate action metadata
-        run: ruby -e 'require "yaml"; YAML.load(File.read(".github/actions/publish-nuget-dual/action.yml")); puts "action.yml parsed"'
+        run: |
+          ruby -e 'require "yaml"; YAML.load(File.read(".github/actions/publish-nuget-dual/action.yml")); puts "dual action.yml parsed"'
+          ruby -e 'require "yaml"; YAML.load(File.read(".github/actions/publish-nuget-trusted/action.yml")); puts "trusted action.yml parsed"'
