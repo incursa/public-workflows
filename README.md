@@ -69,3 +69,10 @@ steps:
       github-token: ${{ github.token }}
       nuget-user: McAravey
 ```
+
+## Roadmap and design
+
+Use the [roadmap and design standard](docs/roadmap-and-design-standard.md)
+to set up a roadmap, north star, and design notes. Copy the
+[starter files](templates/roadmap-design/) and run the
+[Python validator](scripts/validate_roadmap_design.py) locally or in CI.
