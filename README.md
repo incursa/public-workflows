@@ -75,4 +75,4 @@ steps:
 Use the [roadmap and design standard](docs/roadmap-and-design-standard.md)
 to set up a roadmap, north star, and design notes. Copy the
 [starter files](templates/roadmap-design/) and run the
-[Python validator](scripts/validate_roadmap_design.py) locally or in CI.
+[PowerShell 7 validator](scripts/validate-roadmap-design.ps1) locally or in CI.

@@ -66,11 +66,11 @@ into their respective root files. Replace prompts with repository facts.
 
 ## Validate
 
-Run the [validator](../scripts/validate_roadmap_design.py) with Python 3.
+Run the [validator](../scripts/validate-roadmap-design.ps1) with PowerShell 7.
 The repository root defaults to the current directory.
 
 ```sh
-python3 scripts/validate_roadmap_design.py "$target"
+pwsh -NoProfile -File scripts/validate-roadmap-design.ps1 "$target"
 git -C "$target" diff --check
 ```
 
@@ -78,7 +78,7 @@ Missing files, incorrect roadmap sections, invalid or missing note statuses,
 and broken relative links fail validation. The validator checks local paths
 and simple Markdown heading anchors, skipping fenced code and external links.
 It warns about unexpected note names and north stars over 120 lines.
-Use `--strict` to fail on warnings. Review content, public suitability, and
+Use `-Strict` to fail on warnings. Review content, public suitability, and
 links in other files before submitting changes.
 
 For CI, add these steps after checking out the target repository in a job
@@ -95,5 +95,6 @@ this repository.
     persist-credentials: false
 
 - name: Validate roadmap and design
-  run: python3 public-workflows/scripts/validate_roadmap_design.py
+  shell: pwsh
+  run: pwsh -NoProfile -File public-workflows/scripts/validate-roadmap-design.ps1
 ```
