@@ -25,3 +25,8 @@ jobs:
         run: |
           ruby -e 'require "yaml"; YAML.load(File.read(".github/actions/publish-nuget-dual/action.yml")); puts "dual action.yml parsed"'
           ruby -e 'require "yaml"; YAML.load(File.read(".github/actions/publish-nuget-trusted/action.yml")); puts "trusted action.yml parsed"'
+
+      - name: Validate roadmap and design
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 scripts/validate_roadmap_design.py --strict templates/roadmap-design
