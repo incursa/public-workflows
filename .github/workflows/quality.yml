@@ -33,3 +33,5 @@ jobs:
       - name: Validate roadmap and design
         shell: pwsh
         run: pwsh -NoProfile -File scripts/validate-roadmap-design.ps1 -Strict templates/roadmap-design
+      - name: Check signed package release decisions
+        run: python3 -I -B tests/test_release.py
