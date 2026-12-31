@@ -79,7 +79,7 @@ to set up a roadmap, north star, and design notes. Copy the
 
 ## Signed public package releases
 
-Call [release-nuget.yml](.github/workflows/release-nuget.yml) at a reviewed full commit SHA after successful main CI and on a reconciliation schedule. The caller grants actions and contents write access. The workflow limits each permission to the job that needs it. Do not inherit secrets. The release-tags environment in the caller supplies its repository-specific tag key only to the tag job.
+Call [release-nuget.yml](.github/workflows/release-nuget.yml) at a reviewed full commit SHA after successful main CI and on a reconciliation schedule. Grant the planning workflow actions write and contents read. For a tag or notes result, pass its action, version and commit outputs to the tag-release action at the same revision in a separate job with contents write. Do not inherit secrets. The release-tags environment in the caller supplies its repository-specific tag key only to the tag job.
 
 The planner reads the public package IDs from the caller's producer profile and compares main CI package artifacts with the latest complete NuGet.org batch. Breaking changes select a major bump, additions select a minor bump and implementation changes select a patch. Configure first_version for new packages. Each qualification workflow checks the expected commit before it constructs the batch. Enable AUTOMATIC_NUGET_RELEASE only after enrollment.
 

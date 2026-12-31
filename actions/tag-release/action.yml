@@ -1,0 +1,60 @@
+name: Record verified publication
+description: Create the version tag and release notes on the verified commit
+inputs:
+  action:
+    description: Tag or recover release notes
+    required: true
+  commit:
+    description: Verified main commit
+    required: true
+  version:
+    description: Stable package version
+    required: true
+  tag_key:
+    description: Repository tag key
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      if: inputs.action == 'tag'
+      with:
+        ref: ${{ inputs.commit }}
+        persist-credentials: false
+    - name: Create the annotated tag on the verified revision
+      if: inputs.action == 'tag'
+      env:
+        COMMIT: ${{ inputs.commit }}
+        VERSION: ${{ inputs.version }}
+        RELEASE_TAG_KEY: ${{ inputs.tag_key }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true ]]
+        [[ "$COMMIT" =~ ^[a-f0-9]{40}$ && "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+        [[ "$(git rev-parse HEAD)" == "$COMMIT" ]]
+        tag="v$VERSION"
+        git -c user.name="$GITHUB_REPOSITORY_OWNER" -c user.email="$GITHUB_REPOSITORY_OWNER@users.noreply.github.com" \
+          tag -a "$tag" "$COMMIT" -m "Verified NuGet release $tag"
+        printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/known_hosts"
+        eval "$(ssh-agent -s)"
+        trap 'ssh-agent -k >/dev/null' EXIT
+        test -n "$RELEASE_TAG_KEY"
+        ssh-add - <<< "$RELEASE_TAG_KEY"
+        unset RELEASE_TAG_KEY
+        export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+        git push "git@github.com:$GITHUB_REPOSITORY.git" "refs/tags/$tag:refs/tags/$tag"
+    - name: Generate notes for the published revision
+      env:
+        COMMIT: ${{ inputs.commit }}
+        VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true ]]
+        [[ "$COMMIT" =~ ^[a-f0-9]{40}$ && "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+        repo="repos/$GITHUB_REPOSITORY"
+        tag="v$VERSION"
+        [[ "$(gh api "$repo/commits/$tag" --jq .sha)" == "$COMMIT" ]]
+        gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$tag"
