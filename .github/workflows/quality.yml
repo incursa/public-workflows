@@ -35,3 +35,12 @@ jobs:
         run: pwsh -NoProfile -File scripts/validate-roadmap-design.ps1 -Strict templates/roadmap-design
       - name: Check signed package release decisions
         run: python3 -I -B tests/test_release.py
+      - name: Check release tag and notes reconciliation
+        run: python3 -I -B tests/test_tag_release.py
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify version decisions on compiled packages
+        run: |
+          dotnet tool install Microsoft.DotNet.ApiCompat.Tool --version 10.0.405 --tool-path "$RUNNER_TEMP/api"
+          PATH="$RUNNER_TEMP/api:$PATH" python3 -I -B tests/test_release_packages.py

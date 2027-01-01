@@ -43,6 +43,7 @@ jobs:
       action: ${{ steps.plan.outputs.action }}
       version: ${{ steps.plan.outputs.version }}
       commit: ${{ steps.plan.outputs.commit }}
+      ci_run: ${{ steps.plan.outputs.ci_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -70,6 +71,29 @@ jobs:
           COMPARE_ONLY: ${{ inputs.compare_only }}
           ENABLE_REQUESTS: ${{ vars.AUTOMATIC_NUGET_RELEASE }}
         run: python3 -I -B .release-tools/scripts/release.py
+
+  refresh:
+    needs: inspect
+    if: needs.inspect.outputs.action == 'refresh-ci'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Rebuild main CI once against the newly published baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ needs.inspect.outputs.ci_run }}
+          COMMIT: ${{ needs.inspect.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$CI_RUN" =~ ^[1-9][0-9]*$ && "$COMMIT" == "$GITHUB_SHA" ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ "$(gh api "$repo/branches/main" --jq .commit.sha)" == "$COMMIT" ]]
+          gh api "$repo/actions/runs/$CI_RUN" | jq -e --arg sha "$COMMIT" '
+            .path == ".github/workflows/ci.yml" and .event == "push" and .head_branch == "main"
+            and .head_sha == $sha and .conclusion == "success" and .run_attempt == 1'
+          gh run rerun "$CI_RUN" --repo "$GITHUB_REPOSITORY"
 
   request:
     needs: inspect
