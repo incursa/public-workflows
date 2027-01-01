@@ -157,7 +157,11 @@ class ReleaseTests(unittest.TestCase):
             ci.return_value = [{"conclusion": "success"}]
             self.assertEqual(release.plan(root)[:3], ("request", "1.0.0", head))
             requests.return_value = [{"conclusion": "failure"}]
-            self.assertIsNone(release.plan(root))
+            # Assert the simulated failure without emitting an Actions annotation.
+            with patch("builtins.print") as log:
+                self.assertIsNone(release.plan(root))
+                self.assertTrue(any(call.args[0].startswith("::warning::Qualification for 1.0.0 did not succeed.")
+                                    for call in log.call_args_list))
             published.side_effect = [None, "1.0.0"]
             with self.assertRaisesRegex(ValueError, "complete publication"):
                 release.plan(root)
