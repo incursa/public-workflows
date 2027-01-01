@@ -1,10 +1,12 @@
 """Plan from CI packages and reconcile published NuGet releases without upload credentials."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+from typing import NamedTuple
 from urllib.error import HTTPError
 from urllib.request import urlopen
 from xml.etree import ElementTree
@@ -15,6 +17,19 @@ STABLE = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", re.ASCII)
 SHA = re.compile("[0-9a-f]{40}")
 SIGNER = "495d14c3c34dca19f4c505eeead21ca4e46e7171182413460c07ee364556e307"
 LIMIT = 128 * 1024 * 1024
+REQUEST_DAYS = 14  # Candidate artifact retention in the producer workflows.
+
+
+class Decision(NamedTuple):
+    action: str
+    version: str
+    commit: str
+    workflow: str
+    ci_run: int | None = None
+
+
+class StaleComparison(ValueError):
+    """CI built its comparison packages before the latest version was tagged."""
 
 
 def require(ok, reason):
@@ -89,35 +104,67 @@ def compare(current, previous):
         result = subprocess.run(args + options, cwd=previous.parent, timeout=180, capture_output=True, text=True)
         if result.returncode:
             output = result.stdout + result.stderr
+            require(not re.search(r"\bCP0003\b", output),
+                    "Assembly version regressed. Check the comparison build before choosing a release version.")
             require(re.search(r"\b(CP|PKV)\d{4}\b", output), "Package API comparison failed")
             return bump
     return 0
 
 
 def candidates(workflow, sha, event):
-    runs = api(f"actions/workflows/{workflow}/runs?branch=main&head_sha={sha}&event={event}&per_page=100")
+    if sha is None:
+        # Earlier revisions can still have live candidates in the signing queue.
+        since = datetime.now(timezone.utc) - timedelta(days=REQUEST_DAYS)
+        scope = "created=%3E%3D" + since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    else:
+        scope = "head_sha=" + sha
+    runs = api(f"actions/workflows/{workflow}/runs?branch=main&{scope}&event={event}&per_page=100")
     require(runs["total_count"] <= 100, "Ambiguous workflow history")
-    return [r for r in runs["workflow_runs"] if r["head_sha"] == sha and r["head_branch"] == "main"
+    return [r for r in runs["workflow_runs"] if (sha is None or r["head_sha"] == sha) and r["head_branch"] == "main"
             and r["event"] == event and str(r["head_repository"]["id"]) == os.environ["GITHUB_REPOSITORY_ID"]]
 
 
 def requests(workflow, sha, version):
     return [r for r in candidates(workflow, sha, "workflow_dispatch")
-            if r["display_title"] == "Publish " + version and r["run_attempt"] == 1]
+            if r["display_title"] == "Publish " + version]
 
 
-def compare_ci(folder, build, previous, head):
+def can_request(workflow, head, version):
+    current = requests(workflow, head, version)
+    if current:
+        if all(r["conclusion"] not in (None, "success") or r["run_attempt"] != 1 for r in current):
+            print(f"::warning::Qualification for {version} did not succeed. Review the failed or cancelled "
+                  "run before dispatching a new qualification. Approval is never retried automatically.")
+        else:
+            print(f"Already requested {version} for this revision. Waiting for verified publication.")
+        return False
+    for other in requests(workflow, None, version):
+        if other["conclusion"] in (None, "success"):
+            print(f"::warning::Run {int(other['id'])} already requested {version}. "
+                  "Check the existing request before qualifying a replacement revision.")
+            return False
+    return True
+
+
+def compare_ci(folder, build, previous, head, baseline):
     path = folder / "ci"
     run("gh", "run", "download", str(build["id"]), "--repo", os.environ["GITHUB_REPOSITORY"],
         "--pattern", "*packages*", "--dir", str(path))
     found = {}
+    versions = set()
     for file in path.rglob("*.nupkg"):
         if file.name.endswith(".symbols.nupkg"):
             continue
-        name, _, sha = metadata(file)
+        name, version, sha = metadata(file)
         require(name in previous and name not in found and sha == head, "Unexpected CI package or source")
+        versions.add(version)
         found[name] = file
     require(found.keys() == previous.keys(), "Incomplete CI package set")
+    require(len(versions) == 1, "Inconsistent CI package versions")
+    version = versions.pop()
+    if semver(version) < semver(baseline):
+        raise StaleComparison(f"CI built {version} before the current baseline {baseline}. Refresh main CI.")
+    require(version == baseline, "Build comparison packages at the published baseline version")
     return max(compare(found[name], old) for name, old in previous.items())
 
 
@@ -142,13 +189,16 @@ def plan(folder):
     require(not highest or latest and semver(highest) <= semver(latest), "Git is ahead of NuGet")
     if latest:
         tag = "v" + latest
+        recover_notes = False
         if highest == latest:
             base = git("rev-parse", tag + "^{commit}")
             require(base in git("rev-list", "--first-parent", head).splitlines(), "Tag outside main")
             if git("for-each-ref", "--format=%(contents:subject)", "refs/tags/" + tag) == "Verified NuGet release " + tag:
-                if not any(r["tag_name"] == tag for r in api("releases?per_page=100")):
-                    return "notes", latest, base, workflow
-            if not git("diff", "--name-only", base, head, "--", "src", "NuGet", "Directory.*", "global.json", "eng", "packages"):
+                releases = [r for r in api("releases?per_page=100") if r["tag_name"] == tag]
+                require(len(releases) <= 1 and all(not r["draft"] and not r["prerelease"] for r in releases),
+                        "Unexpected draft, prerelease or duplicate release for a stable tag")
+                recover_notes = not releases
+            if not recover_notes and not git("diff", "--name-only", base, head, "--", "src", "NuGet", "Directory.*", "global.json", "eng", "packages"):
                 return
         downloaded = {p: download(folder, p, latest) for p in packages}
         commits = {s for _, s in downloaded.values()}
@@ -161,36 +211,50 @@ def plan(folder):
             for file in previous.values():
                 verify(file)
             if highest != latest:
-                require(historical or any(r["conclusion"] == "success" for r in requests(workflow, commit, latest)),
+                require(historical or any(r["conclusion"] == "success" and r["run_attempt"] == 1
+                                          for r in requests(workflow, commit, latest)),
                         "Missing successful promotion request")
-                return "tag", latest, commit, workflow
+                return Decision("tag", latest, commit, workflow)
             require(base == commit, "Tag does not match signed release")
+            if recover_notes:
+                return Decision("notes", latest, commit, workflow)
         if not git("diff", "--name-only", commit, head, "--", "src", "NuGet", "Directory.*", "global.json", "eng", "packages"):
             return
     if env.get("ENABLE_REQUESTS") != "true":
         print("Publication requests are disabled")
         return
-    builds = [r for r in candidates("ci.yml", head, "push") if r["conclusion"] == "success"]
-    if not builds:
+    builds = candidates("ci.yml", head, "push")
+    if not builds or builds[0]["conclusion"] != "success":
         print("Waiting for successful main CI")
         return
     if latest:
-        version = next_version(latest, compare_ci(folder, builds[0], previous, head))
+        build = builds[0]
+        try:
+            version = next_version(latest, compare_ci(folder, build, previous, head, latest))
+        except StaleComparison:
+            # A tag can land after CI checks out main. Only refresh that same
+            # successful push build once. Never rerun a signing or publication job.
+            if highest != latest or build["run_attempt"] != 1 or (historical and env.get("COMPARE_ONLY") == "true"):
+                raise
+            return Decision("refresh-ci", latest, head, "ci.yml", build["id"])
     else:
         require(not env.get("BASELINE"), "Expected an existing publication")
         version = env["FIRST_VERSION"]
         semver(version)
-    if not requests(workflow, head, version):
-        return "request", version, head, workflow
+    if can_request(workflow, head, version):
+        return Decision("request", version, head, workflow)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         result = plan(Path(tmp))
     if result:
-        action, version, commit, workflow = result
+        action, version, commit, workflow, ci_run = result
         semver(version)
         require(SHA.fullmatch(commit), "Invalid commit")
         print(action, version, commit)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
             print(f"action={action}\nversion={version}\ncommit={commit}\nworkflow={workflow}", file=out)
+            if action == "refresh-ci":
+                require(type(ci_run) is int and ci_run > 0, "Invalid main CI run")
+                print(f"ci_run={ci_run}", file=out)

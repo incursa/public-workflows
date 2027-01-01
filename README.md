@@ -84,3 +84,28 @@ Call [release-nuget.yml](.github/workflows/release-nuget.yml) at a reviewed full
 The planner reads the public package IDs from the caller's producer profile and compares main CI package artifacts with the latest complete NuGet.org batch. Breaking changes select a major bump, additions select a minor bump and implementation changes select a patch. Configure first_version for new packages. Each qualification workflow checks the expected commit before it constructs the batch. Enable AUTOMATIC_NUGET_RELEASE only after enrollment.
 
 For migration, baseline accepts an exact version@commit pair. A signed baseline can restore a missing tag after verification. Set compare_only for a historical version that must never be tagged by this workflow. No signing or feed publishing credentials are accepted. After publication, the workflow verifies the signed package set and source commit before tagging and generating release notes.
+
+### Comparison builds and recovery
+
+On a main push, check out the full tag history. Build and pack all comparison
+packages at the latest stable release version reachable from main. Use the
+same version throughout the build. Upload the complete package set as a CI
+artifact with `packages` in its name. The producer builds the final candidate
+at the version selected by the planner.
+
+When a new release lands during CI, the planner can rerun the successful push
+build once at the same main commit. A second mismatch, mixed versions or a
+regressed assembly version stops planning. Check the tag, package version and
+build properties before retrying.
+
+The planner does not retry failed or cancelled qualifications. It also checks
+the previous 14 days of main dispatches for an outstanding request for the
+same version on another commit. If it warns about an earlier request, check
+the signing queue and feed before requesting a replacement. Resolve any
+partially published batch first. A replacement must be a fresh qualification
+of the intended main revision and still needs the central review.
+
+Reconciliation verifies the published packages before recovering missing
+notes. The tag job accepts an existing tag only at the verified commit and
+accepts existing release notes only for a published stable release. A conflicting
+tag, draft or prerelease needs maintainer review. The job never moves a tag.
