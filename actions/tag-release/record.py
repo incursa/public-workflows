@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 
 def read(*args):
@@ -61,10 +62,17 @@ def ensure_release(repo, tag, commit):
         return
     create = subprocess.run(["gh", "release", "create", tag, "--repo", repo, "--verify-tag",
                              "--target", commit, "--generate-notes", "--title", tag], timeout=120)
-    if not release_exists(repo, tag, commit):
-        create.check_returncode()
-        raise ValueError(f"Missing published release for {tag} after creation")
-    print(f"Confirmed published release {tag} at {commit}")
+    # A successful create or a concurrent publisher can precede visibility in the
+    # release listing. Retry only an absent release, checking the tag each time.
+    for delay in (0, 1, 2, 4, 8, 15):
+        if delay:
+            print(f"Waiting {delay}s for {tag} to appear in the release listing")
+            time.sleep(delay)
+        if release_exists(repo, tag, commit):
+            print(f"Confirmed published release {tag} at {commit}")
+            return
+    create.check_returncode()
+    raise ValueError(f"Missing published release for {tag} after creation")
 
 
 if __name__ == "__main__":

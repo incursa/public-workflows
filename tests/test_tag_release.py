@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 action = Path(__file__).resolve().parents[1] / "actions/tag-release/record.py"
 spec = importlib.util.spec_from_file_location("record", action)
@@ -106,11 +106,18 @@ class ReleaseTests(unittest.TestCase):
         self.creates = 0
         self.returncode = 0
         self.after_create = [self.published]
+        self.stale_reads = 0
+        self.tag_checks = 0
+        self.sleep = self.enterContext(patch("time.sleep"))
 
     def read(self, *args):
         if args == ("gh", "api", "--paginate", "--slurp", f"repos/{self.repo}/releases?per_page=100"):
+            if self.creates and self.stale_reads:
+                self.stale_reads -= 1
+                return "[[]]"
             return json.dumps([[dict(self.published, tag_name="v1.2.2")], self.items])
         self.assertEqual(args, ("gh", "api", f"repos/{self.repo}/commits/{ref}", "--jq", ".sha"))
+        self.tag_checks += 1
         return self.target
 
     def create(self, args, **kwargs):
@@ -134,17 +141,64 @@ class ReleaseTests(unittest.TestCase):
         self.returncode = 1
         self.publish()
         self.assertEqual(self.creates, 1)
+        self.sleep.assert_not_called()
+
+    def test_delayed_publication_does_not_repeat_create(self):
+        self.stale_reads = 2
+        self.publish()
+        self.assertEqual(self.creates, 1)
+        self.assertEqual(self.tag_checks, 4)
+        self.assertEqual(self.sleep.call_args_list, [call(1), call(2)])
+
+    def test_concurrent_release_appears_on_last_read(self):
+        self.returncode = 1
+        self.stale_reads = 5
+        self.publish()
+        self.assertEqual(self.creates, 1)
+        self.assertEqual(self.tag_checks, 7)
+        self.assertEqual(self.sleep.call_count, 5)
+
+    def test_conflicting_release_after_delay_stops_immediately(self):
+        self.stale_reads = 1
+        self.after_create = [dict(self.published, draft=True)]
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            self.publish()
+        self.assertEqual(self.creates, 1)
+        self.sleep.assert_called_once_with(1)
+
+    def test_tag_drift_while_listing_is_stale_stops_immediately(self):
+        self.stale_reads = 3
+        self.sleep.side_effect = lambda _: setattr(self, "target", "b" * 40)
+        with self.assertRaisesRegex(ValueError, "verified commit"):
+            self.publish()
+        self.assertEqual(self.creates, 1)
+        self.sleep.assert_called_once_with(1)
+
+    def test_api_failure_is_not_retried_as_absence(self):
+        failure = subprocess.CalledProcessError(1, ["gh", "api"])
+        with patch.object(record, "read", side_effect=["[[]]", self.commit, failure]), \
+                patch.object(record.subprocess, "run", side_effect=self.create):
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                record.ensure_release(self.repo, tag, self.commit)
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(self.creates, 1)
+        self.sleep.assert_not_called()
 
     def test_rejected_create_requires_published_release(self):
         self.returncode = 1
         self.after_create = []
         with self.assertRaises(subprocess.CalledProcessError):
             self.publish()
+        self.assertEqual(self.creates, 1)
+        self.assertEqual(self.tag_checks, 7)
 
     def test_success_without_readback_fails(self):
         self.after_create = []
         with self.assertRaisesRegex(ValueError, "Missing published"):
             self.publish()
+        self.assertEqual(self.creates, 1)
+        self.assertEqual(self.tag_checks, 7)
+        self.assertEqual(self.sleep.call_args_list, [call(1), call(2), call(4), call(8), call(15)])
 
     def test_unexpected_tag_target(self):
         self.target = "b" * 40
