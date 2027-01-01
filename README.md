@@ -109,3 +109,7 @@ Reconciliation verifies the published packages before recovering missing
 notes. The tag job accepts an existing tag only at the verified commit and
 accepts existing release notes only for a published stable release. A conflicting
 tag, draft or prerelease needs maintainer review. The job never moves a tag.
+
+## Contribution workflow
+
+See the [contribution standard](docs/contribution-standard.md) for issue intake, parallel work, review and the public and private adoption process.
